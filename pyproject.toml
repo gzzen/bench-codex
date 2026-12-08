@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bench-codex"
+version = "0.1.0"
+description = "Minimal, extensible Docker-isolated benchmark harness for Codex on BixBench"
+requires-python = ">=3.11"
+dependencies = [
+    "answer-extractor",
+    "bixbench-evaluator",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+bench-codex = "bench_codex.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bench_codex"]
+
+[tool.uv.sources]
+answer-extractor = { path = "packages/answer_extractor", editable = true }
+bixbench-evaluator = { path = "packages/bixbench_evaluator", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
