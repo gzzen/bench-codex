@@ -5,12 +5,14 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 
 from ..config import DockerConfig
 from ..models import AgentRunResult, CapsuleTask
+from ..ui import ActivityCallback, format_codex_event
 
 
 def extract_fallback_text_from_events(events_path: Path) -> str:
@@ -186,6 +188,7 @@ class CodexDockerRunner:
         workspace_dir: Path,
         prompt: str,
         output_dir: Path,
+        on_activity: ActivityCallback | None = None,
     ) -> AgentRunResult:
         if not self.codex_bin.exists():
             raise FileNotFoundError(f"Codex binary not found: {self.codex_bin}")
@@ -210,14 +213,41 @@ class CodexDockerRunner:
                 output_dir=output_dir,
                 staged_home=staged_home,
             )
+            if on_activity:
+                on_activity("starting container...")
+
             with events_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
                 proc = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
-                    stdout=out_f,
+                    stdout=subprocess.PIPE,
                     stderr=err_f,
                 )
                 assert proc.stdin is not None
+                assert proc.stdout is not None
+
+                def _stream_events() -> None:
+                    assert proc.stdout is not None
+                    for raw_line in proc.stdout:
+                        out_f.write(raw_line)
+                        out_f.flush()
+                        if on_activity is None:
+                            continue
+                        text = raw_line.decode("utf-8", errors="replace").strip()
+                        if not text:
+                            continue
+                        try:
+                            evt = json.loads(text)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(evt, dict):
+                            summary = format_codex_event(evt)
+                            if summary:
+                                on_activity(summary)
+
+                reader = threading.Thread(target=_stream_events, daemon=True)
+                reader.start()
+
                 try:
                     proc.stdin.write(prompt.encode("utf-8"))
                     proc.stdin.close()
@@ -240,6 +270,8 @@ class CodexDockerRunner:
                     exit_code = 124
                     # Container was force-killed before EXIT trap ran; reclaim host ownership
                     self._chown_host_dirs([output_dir, workspace_dir, staged_home])
+                finally:
+                    reader.join(timeout=5.0)
         finally:
             shutil.rmtree(staged_home, ignore_errors=True)
 

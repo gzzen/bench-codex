@@ -32,8 +32,11 @@ class FakeRunner:
         workspace_dir: Path,
         prompt: str,
         output_dir: Path,
+        on_activity=None,
     ) -> AgentRunResult:
         assert (workspace_dir / "data.csv").exists()
+        if on_activity:
+            on_activity("running analysis...")
         output = "For Q1 the value is 0.0002. For Q2 the odds ratio is 1.52. For Q3 it is Canonical glycolysis."
         (output_dir / "last_message.md").write_text(output + "\n", encoding="utf-8")
         return AgentRunResult(

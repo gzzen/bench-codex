@@ -16,6 +16,7 @@ from .benchmarks.base import BenchmarkLoader
 from .config import EvalLLMConfig
 from .models import AgentRunResult, CapsuleTask
 from .prompts import format_capsule_prompt
+from .ui import ActivityCallback, RunMonitor
 
 
 def run_capsule(
@@ -24,6 +25,7 @@ def run_capsule(
     runner: AgentRunner,
     capsule_out_dir: Path,
     keep_workspace: bool = False,
+    on_activity: ActivityCallback | None = None,
 ) -> AgentRunResult:
     capsule_out_dir.mkdir(parents=True, exist_ok=True)
     prompt = format_capsule_prompt(task.questions)
@@ -45,12 +47,15 @@ def run_capsule(
         cleanup = True
 
     try:
+        if on_activity:
+            on_activity("extracting capsule data...")
         loader.prepare_workspace(task, workspace_dir)
         return runner.run(
             task=task,
             workspace_dir=workspace_dir,
             prompt=prompt,
             output_dir=capsule_out_dir,
+            on_activity=on_activity,
         )
     finally:
         if cleanup:
@@ -65,6 +70,7 @@ def run_benchmark(
     run_id: str | None = None,
     concurrency: int = 1,
     keep_workspace: bool = False,
+    monitor: RunMonitor | None = None,
 ) -> tuple[Path, list[AgentRunResult]]:
     resolved_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = runs_dir / resolved_run_id
@@ -72,39 +78,38 @@ def run_benchmark(
     capsules_root.mkdir(parents=True, exist_ok=True)
 
     results_by_id: dict[str, AgentRunResult] = {}
+    owns_monitor = monitor is None
+    active_monitor = monitor or RunMonitor()
 
     def _exec(task: CapsuleTask) -> AgentRunResult:
         out_dir = capsules_root / task.short_id
-        print(
-            f"[run] Starting {task.short_id} ({len(task.questions)} question(s))...",
-            flush=True,
-        )
+        active_monitor.on_capsule_start(task)
         res = run_capsule(
             task=task,
             loader=loader,
             runner=runner,
             capsule_out_dir=out_dir,
             keep_workspace=keep_workspace,
+            on_activity=lambda msg: active_monitor.on_activity(task.short_id, msg),
         )
-        status = "TIMEOUT" if res.timed_out else f"exit={res.exit_code}"
-        print(
-            f"[run] Finished {task.short_id}: {status}, {res.duration_sec:.1f}s, "
-            f"output_chars={len(res.final_output)}",
-            flush=True,
-        )
+        active_monitor.on_capsule_finish(task, res)
         return res
 
-    workers = max(1, concurrency)
-    if workers == 1:
-        for task in tasks:
-            res = _exec(task)
-            results_by_id[task.capsule_id] = res
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_exec, task): task for task in tasks}
-            for fut in as_completed(futures):
-                res = fut.result()
-                results_by_id[res.capsule_id] = res
+    try:
+        workers = max(1, concurrency)
+        if workers == 1:
+            for task in tasks:
+                res = _exec(task)
+                results_by_id[task.capsule_id] = res
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = {pool.submit(_exec, task): task for task in tasks}
+                for fut in as_completed(futures):
+                    res = fut.result()
+                    results_by_id[res.capsule_id] = res
+    finally:
+        if owns_monitor:
+            active_monitor.close()
 
     ordered_results = [results_by_id[t.capsule_id] for t in tasks]
     (run_dir / "run_manifest.json").write_text(

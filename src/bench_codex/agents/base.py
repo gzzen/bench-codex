@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ..models import AgentRunResult, CapsuleTask
+from ..ui import ActivityCallback
 
 
 class AgentRunner(Protocol):
@@ -15,4 +16,5 @@ class AgentRunner(Protocol):
         workspace_dir: Path,
         prompt: str,
         output_dir: Path,
+        on_activity: ActivityCallback | None = None,
     ) -> AgentRunResult: ...
